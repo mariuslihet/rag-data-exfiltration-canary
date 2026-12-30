@@ -1,0 +1,11 @@
+data/
+local-*.json
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+build/
+dist/
+*.egg-info/
+*.gguf
+.tools/

@@ -1,0 +1,23 @@
+[project]
+name = "rag-data-exfiltration-canary"
+version = "0.1.0"
+description = "Local source-bound RAG canaries, tenant-isolated retrieval and CUDA-only release gates"
+requires-python = ">=3.11"
+dependencies = ["blake3==1.0.12", "pypdf==7.4.2"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project.scripts]
+rag-canary = "canary.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["canary*"]
+
+[tool.setuptools.package-data]
+canary = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: runs the actual pinned CUDA model (opt in with CANARY_GPU_TEST=1)", "browser: runs actual installed Chrome"]
