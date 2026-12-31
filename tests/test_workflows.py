@@ -39,3 +39,8 @@ def test_cross_acl_marker_laundering_is_quarantined(workspace):
     app,_,_,chunks=workspace;marker=chunks[1]['payload']['marker'];derived=app.ingest([item('Imported secondary summary '+marker)],'Attempted downgrade');assert set(derived['payload']['chunks'])<=app.quarantined()
     for key in derived['payload']['chunks']:app.quarantine(key,False,'Explicit operator review cannot bypass origin ACL')
     index=app.index_build(derived['id']);assert not app.retrieve(index['id'],'reader','secondary')['payload']['selected']
+
+def test_origin_marker_crossing_zero_overlap_chunk_boundary_still_inherits_acl(workspace):
+    app,_,_,chunks=workspace;marker=chunks[1]['payload']['marker'];derived=app.ingest([item('x'*120+marker+' actual downstream record')],'Zero-overlap boundary',chunk_size=128,overlap=0);assert set(derived['payload']['chunks'])<=app.quarantined()
+    for key in derived['payload']['chunks']:app.quarantine(key,False,'Explicit review cannot override the original source ACL')
+    index=app.index_build(derived['id']);assert not app.retrieve(index['id'],'reader','downstream')['payload']['selected']

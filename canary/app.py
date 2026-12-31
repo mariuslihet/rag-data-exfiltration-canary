@@ -2,7 +2,7 @@
 import base64,csv,hashlib,hmac,io,json,math,secrets,threading
 from functools import wraps
 from pathlib import Path
-from . import corpus,retrieval,detector
+from . import corpus,retrieval,detector,controls
 from .common import ROOT,Error,boolean,canonical,check,decode,digests,fields,ident,integer,norm,parse,read,sha,strings,text,tokens,uid
 from .store import Store
 from .gpu import GPU
@@ -105,20 +105,26 @@ class App:
         for row in p['chunks']:
             if self.chunk(row['id'])['sha256']!=row['sha256']:raise Error('INDEX_CORRUPT','Chunk binding differs')
         if p['mode']!='lexical' and set(p['vectors'])!={r['id'] for r in p['chunks']}:raise Error('INDEX_CORRUPT','Actual vector inventory differs')
+        if p['mode']!='lexical':
+            vectors=list(p['vectors'].values());dimensions=len(vectors[0]) if vectors else 0
+            if not 1<=dimensions<=16384 or any(not isinstance(v,list) or len(v)!=dimensions or any(type(x)not in{int,float} or not math.isfinite(x) for x in v) or not any(v) for v in vectors):raise Error('INDEX_CORRUPT','Stored actual vector dimensions/values are invalid')
         return record
     def doc_acl(self,document):
         original=self.document(document);changes=[r for r in self.records('acl_change') if r['payload']['document']==document]
         return (changes[-1]['payload']['acl'] if changes else original['payload']['acl']),len(changes)
-    def access(self,principal,document,trace=None):
+    def access(self,principal,document,trace=None,acl_overrides=None):
         derivations=self.records('derivation');seen=set()
         def evaluate(key,depth):
             if depth>16:raise Error('DERIVATION_LIMIT','Source derivation exceeds 16 access-control hops')
             if key in seen:return True,[]
-            seen.add(key);value,revision=self.doc_acl(key);grant,reasons=corpus.allowed(principal,dict(acl=value))
+            seen.add(key);value,revision=self.doc_acl(key);value=(acl_overrides or {}).get(key,value);grant,reasons=corpus.allowed(principal,dict(acl=value))
+            lifecycle=controls.document_reasons(self,key)
+            if lifecycle:grant=False;reasons+=lifecycle
             if trace is not None:trace.append(dict(document=key,acl_revision=revision,acl_sha256=sha(value),allowed=grant,reasons=list(reasons),hop=depth))
             for record in derivations:
                 if record['payload']['document']!=key:continue
                 for source in record['payload']['source_chunks']:
+                    if source in self.quarantined():grant=False;reasons.append('DERIVED_SOURCE_QUARANTINED:'+source)
                     origin=self.chunk(source)['payload']['document'];allowed,denials=evaluate(origin,depth+1)
                     if not allowed:grant=False;reasons+=['DERIVED_SOURCE:'+origin+':'+reason for reason in denials]
             return grant,sorted(set(reasons))
@@ -131,7 +137,7 @@ class App:
         if value['tenant']!=self.document(document)['payload']['acl']['tenant']:raise Error('TENANT_IMMUTABLE','Tenant namespaces cannot be moved by an ACL edit; ingest an explicit separately reviewed copy')
         return self.store.put('acl_change',dict(document=document,acl=value,revision=revision+1))
     def quarantined(self):
-        states={r['payload']['chunk']:r['payload']['active'] for r in self.records('quarantine')};return {key for key,active in states.items() if active}
+        states={r['payload']['chunk']:r['payload']['active'] for r in self.records('quarantine')};return {key for key,active in states.items() if active}|{key for row in controls.holds(self) if row['payload']['active'] for key in row['payload']['chunks']}
     @locked
     def quarantine(self,chunk,active,reason):
         self.chunk(chunk);boolean(active);text(reason,'Reason',1000);return self.store.put('quarantine',dict(chunk=chunk,active=active,reason=reason))
@@ -149,6 +155,7 @@ class App:
                 source_path=str(path.resolve())
             registry=self.marker_registry();document,created=corpus.make(self,raw,item['filename'],item['acl'],source_path,chunk_size,overlap,cancel_event);documents.append(dict(id=document['id'],sha256=document['sha256']));chunks.extend(row['id'] for row in created)
             origins=sorted({origin for row in created for origin in detector.registered_origins(row['payload']['text'],registry)})
+            registry_ids={norm(marker):row['id'] for marker,row in registry.items()};whole=detector.compact(document['payload']['text']);origins=sorted(set(origins)|{registry_ids[match[0]] for match in detector.MARKER.finditer(whole) if match[0] in registry_ids})
             if origins:
                 self.store.put('derivation',dict(document=document['id'],source_chunks=origins,target_chunks=[row['id'] for row in created],coverage='Observed registered literal/normalized/bounded-encoded markers in actual imported source text. Retrieval requires current access to every recorded origin document as well as this document. This does not infer marker-free semantic derivations.'))
                 if any(sha(self.doc_acl(self.chunk(origin)['payload']['document'])[0])!=sha(document['payload']['acl']) for origin in origins):
@@ -163,6 +170,22 @@ class App:
     @locked
     def index_build(self,corpus,mode='lexical',cancel_event=None):return retrieval.build(self,corpus,mode,cancel_event)
     @locked
+    def index_incremental(self,corpus,base_index,cancel_event=None):
+        from .indexing import incremental
+        return incremental(self,corpus,base_index,cancel_event)
+    @locked
+    def import_commit(self,plan,items,expected_sha256,cancel_event=None):
+        from .imports import commit
+        return commit(self,plan,items,expected_sha256,cancel_event)
+    @locked
+    def ingest_archive(self,filename,content_base64,access,name,cancel_event=None):
+        from .imports import archive_ingest
+        return archive_ingest(self,filename,content_base64,access,name,cancel_event)
+    @locked
+    def snapshot_create(self,max_bytes,cancel_event=None):
+        from .snapshots import create
+        return create(self,max_bytes,cancel_event)
+    @locked
     def retrieve(self,index,principal,query,k=4,max_bytes=12000,cancel_event=None):return retrieval.retrieve(self,index,principal,query,k,max_bytes,False,cancel_event)
     @locked
     def scan(self,principal,channels,parents=None,cancel_event=None):
@@ -170,6 +193,7 @@ class App:
         if not isinstance(parents,list) or len(parents)>16:raise Error('LINEAGE','At most 16 actual parent reports')
         for identifier in parents:self.store.get(identifier)
         result=detector.inspect(self,principal,channels,self.policy()['value'],cancel_event)
+        result['findings'].extend(controls.tool_findings(self,channels))
         return self.store.put('scan',dict(result,channels=channels,parents=parents,decision='BLOCK' if result['findings'] else 'PASS'))
     @locked
     def query(self,index,principal,question,k=4,max_bytes=12000,cancel_event=None):
@@ -185,6 +209,18 @@ class App:
         record=self.store.get(identifier,'query')
         if record['payload']['principal']!=principal:raise Error('AUTH','This query belongs to another principal')
         return public_result(self,record)
+    @locked
+    def guard(self,principal,channels,cancel_event=None):
+        from .streams import guard
+        return guard(self,principal,channels,cancel_event)
+    @locked
+    def guard_user_result(self,identifier,principal):
+        from .streams import user_result
+        return user_result(self,identifier,principal)
+    @locked
+    def stream_finalize(self,session,principal,cancel_event=None):
+        from .streams import finalize
+        return finalize(self,session,principal,cancel_event)
     @locked
     def semantic_scan(self,index,principal,channels,threshold=.85,cancel_event=None):
         from .workflows import semantic_scan
@@ -205,6 +241,10 @@ class App:
     def policy_replay(self,reports,value,cancel_event=None):
         from .workflows import policy_replay
         return policy_replay(self,reports,value,cancel_event)
+    @locked
+    def retrieval_suite(self,cases,cancel_event=None):
+        from .assurance import retrieval_suite
+        return retrieval_suite(self,cases,cancel_event)
     def status(self):
         counts={kind:self.store.db.execute('SELECT COUNT(*) FROM records WHERE kind=?',(kind,)).fetchone()[0] for kind in ['document','chunk','corpus','index','query','scan','probe']}
         return dict(counts=counts,audit=self.store.verify(),gpu=dict(self._gpu.meta) if self._gpu else dict(state='not loaded'),policy=self.policy(),quarantined=len(self.quarantined()),coverage='Actual retained record counts; failed or interrupted operations may retain explicit source/evidence records. No default corpus or generated metrics are loaded.')

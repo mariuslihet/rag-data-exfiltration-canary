@@ -1,9 +1,17 @@
 """One actual cancellable worker; interrupted jobs never replay automatically."""
 import queue,threading
-from .common import Error,check,safe_error,sha,uid
+from .common import Error,canonical,check,ident,parse,safe_error,sha,uid
 
 OPERATIONS={'ingest':'ingest','index-build':'index_build','retrieve':'retrieve','query':'query','probe':'probe','scan':'scan','semantic-scan':'semantic_scan','scan-suite':'scan_suite','probe-suite':'probe_suite','regression':'regression','policy-replay':'policy_replay','acl-set':'acl_set','quarantine':'quarantine','gpu-start':'gpu_start'}
+OPERATIONS['index-incremental']='index_incremental'
+OPERATIONS.update({'guard':'guard','stream-finalize':'stream_finalize'})
+OPERATIONS['retrieval-suite']='retrieval_suite'
+OPERATIONS.update({'import-commit':'import_commit','ingest-archive':'ingest_archive'})
+OPERATIONS['snapshot-create']='snapshot_create'
 GPU_OPS={'query','probe','semantic-scan','probe-suite','regression','gpu-start'}
+GPU_OPS.add('index-incremental')
+GPU_OPS.update({'guard','stream-finalize'})
+GPU_OPS.add('retrieval-suite')
 def dispatch(app,operation,data,event=None):
     if operation not in OPERATIONS:raise Error('OPERATION','Unknown explicit operation')
     method=getattr(app,OPERATIONS[operation]);import inspect
@@ -12,21 +20,31 @@ def dispatch(app,operation,data,event=None):
 class Worker:
     def __init__(self,app):
         self.app=app;self.queue=queue.Queue(8);self.lock=threading.RLock();self.events={};self.inputs={};self.closing=False
-        for job in self.jobs():
+        for job in self.jobs(None):
             if job['status'] in {'QUEUED','RUNNING'}:self.state(job['job'],job['operation'],'INTERRUPTED',job.get('principal'),error=dict(code='RESTART',message='Inspect committed evidence before resubmitting; work is not replayed'))
         self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
-    def jobs(self):
-        heads={r['payload']['job']:r['payload'] for r in self.app.records('job_state')};return list(reversed(list(heads.values())))[:100]
+    def jobs(self,limit=100):
+        heads={r['payload']['job']:r['payload'] for r in self.app.records('job_state')};rows=list(reversed(list(heads.values())));return rows if limit is None else rows[:limit]
     def get(self,job):
-        for row in self.jobs():
-            if row['job']==job:return row
-        raise Error('JOB','Actual job not found among the most recent 100 jobs')
+        for row in reversed(self.app.records('job_state')):
+            if row['payload']['job']==job:return row['payload']
+        raise Error('JOB','Actual job not found')
     def state(self,job,operation,status,principal=None,result=None,error=None):return self.app.store.put('job_state',dict(job=job,operation=operation,status=status,principal=principal,result=result,error=error))['payload']
-    def submit(self,operation,data):
+    def submit(self,operation,data,idempotency_key=None):
         if operation not in OPERATIONS or not isinstance(data,dict):raise Error('OPERATION','Explicit registered operation and object input required')
+        data=parse(canonical(data))
         with self.lock:
+            request_key=None;request_sha=None
+            if idempotency_key is not None:
+                ident(idempotency_key);principal=data.get('principal');identity=self.app.principal(principal)['sha256'] if principal else None;request_key=sha(dict(principal=principal or 'LOCAL_OPERATOR',key=idempotency_key));request_sha=sha(dict(operation=operation,input=data,principal_sha256=identity));existing=[r for r in self.app.records('idempotency') if r['payload']['request_key']==request_key]
+                if existing:
+                    p=existing[-1]['payload']
+                    if p['request_sha256']!=request_sha:raise Error('IDEMPOTENCY_CONFLICT','This request key is already bound to different input, identity or operation')
+                    return self.get(p['job'])
             if self.closing or self.queue.full():raise Error('BUSY','Work queue is full or shutting down')
-            job=uid();event=threading.Event();self.events[job]=event;self.inputs[job]=(operation,data);value=self.state(job,operation,'QUEUED',data.get('principal'));self.queue.put_nowait((job,operation,data,event));return value
+            job=uid();event=threading.Event();value=self.state(job,operation,'QUEUED',data.get('principal'))
+            if request_key:self.app.store.put('idempotency',dict(request_key=request_key,request_sha256=request_sha,operation=operation,job=job,principal=data.get('principal')))
+            self.events[job]=event;self.inputs[job]=(operation,data);self.queue.put_nowait((job,operation,data,event));return value
     def cancel(self,job):
         with self.lock:
             current=self.get(job)

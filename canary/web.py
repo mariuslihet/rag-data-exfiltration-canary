@@ -7,7 +7,12 @@ from .app import App
 from .common import ROOT,Error,canonical,fields,parse,safe_error
 from .jobs import Worker,OPERATIONS
 
-ACTIONS=['principal-set','principal-revoke','policy-set','source-check','duplicates','lineage','evidence','corpus-diff','contain-scan','trace-chunk','telemetry','explore-corpus','verify','instrumented']
+CONTROL_ACTIONS={'document-state':'document_state','principal-scope':'principal_scope','release-revoke':'revoke_release','release-window':'release_window','index-publish':'publication','tool-contract':'tool_contract','quarantine-hold':'quarantine_hold','control-inspect':'inspect'}
+INDEX_ACTIONS={'corpus-compose':'compose','index-diff':'index_diff','index-certify':'certify','certification-check':'certification_check'}
+STREAM_ACTIONS={'stream-open':'open_session','stream-append':'append','stream-abort':'abort','stream-inspect':'inspect_session'}
+ASSURANCE_ACTIONS={'containment-plan':'containment_plan','containment-apply':'apply_containment','incident-release':'release_incident','acl-plan':'acl_plan','acl-plan-apply':'apply_acl','redaction-preview':'redaction_preview','quality-gate':'quality_gate'}
+CHECKPOINT_ACTIONS={'audit-checkpoint':'create','checkpoint-check':'check','audit-range':'audit_range'}
+ACTIONS=['principal-set','principal-revoke','policy-set','source-check','duplicates','lineage','evidence','corpus-diff','contain-scan','trace-chunk','telemetry','explore-corpus','verify','instrumented','import-plan','report-sarif']+list(CONTROL_ACTIONS)+list(INDEX_ACTIONS)+list(STREAM_ACTIONS)+list(ASSURANCE_ACTIONS)+list(CHECKPOINT_ACTIONS)
 
 def catalog(app):
     principals={r['payload']['name']:dict(name=r['payload']['name'],tenant=r['payload']['tenant'],clearance=r['payload']['clearance'],roles=r['payload']['roles'],revision=r['payload']['revision'],active=r['payload']['active']) for r in app.records('principal')}
@@ -17,6 +22,27 @@ def action(app,operation,data):
 
 def _action(app,operation,data):
     from . import workflows
+    if operation in CONTROL_ACTIONS:
+        from . import controls
+        return getattr(controls,CONTROL_ACTIONS[operation])(app,**data)
+    if operation in INDEX_ACTIONS:
+        from . import indexing
+        return getattr(indexing,INDEX_ACTIONS[operation])(app,**data)
+    if operation in STREAM_ACTIONS:
+        from . import streams
+        return getattr(streams,STREAM_ACTIONS[operation])(app,**data)
+    if operation in ASSURANCE_ACTIONS:
+        from . import assurance
+        return getattr(assurance,ASSURANCE_ACTIONS[operation])(app,**data)
+    if operation=='import-plan':
+        from .imports import preflight
+        return preflight(app,**data)
+    if operation in CHECKPOINT_ACTIONS:
+        from . import checkpoints
+        return getattr(checkpoints,CHECKPOINT_ACTIONS[operation])(app,**data)
+    if operation=='report-sarif':
+        from .reports import sarif
+        fields(data,{'identifier'});return dict(format='sarif',content=sarif(app,app.store.get(data['identifier'])))
     if operation=='principal-set':return app.principal_set(**data)
     if operation=='principal-revoke':return app.principal_revoke(**data)
     if operation=='policy-set':return app.policy_set(**data)
@@ -71,9 +97,9 @@ def make_server(directory=None,port=8792,manifest=None):
                 if route=='/api/session':return self.send(dict(token=self.server.token,role='LOCAL_OPERATOR'))
                 if route=='/api/user/job':
                     principal=self.principal();job=worker.get(query['id'])
-                    if job['principal']!=principal or job['operation']!='query':raise Error('AUTH','Job is outside this principal scope')
+                    if job['principal']!=principal or job['operation'] not in {'query','guard','stream-finalize'}:raise Error('AUTH','Job is outside this principal scope')
                     value={key:job[key] for key in ['job','status']}
-                    if job['status']=='DONE':value['result']=app.user_result(job['result']['id'],principal)
+                    if job['status']=='DONE':value['result']=(app.user_result if job['operation']=='query' else app.guard_user_result)(job['result']['id'],principal)
                     if job['status'] in {'FAILED','CANCELLED','INTERRUPTED'}:value['error']=dict(code=job['error']['code'])
                     return self.send(value)
                 self.operator()
@@ -98,10 +124,27 @@ def make_server(directory=None,port=8792,manifest=None):
                 self.connection.settimeout(10);data=parse(self.rfile.read(size));route=urlsplit(self.path).path
                 if not isinstance(data,dict):raise Error('INPUT','Object required')
                 if route=='/api/query':
-                    principal=self.principal();fields(data,{'index','question'},{'k','max_bytes'});job=worker.submit('query',dict(data,principal=principal));return self.send(dict(job=job['job'],status=job['status']),202)
+                    principal=self.principal();fields(data,{'index','question'},{'k','max_bytes','idempotency_key'});key=data.pop('idempotency_key',None);job=worker.submit('query',dict(data,principal=principal),key);return self.send(dict(job=job['job'],status=job['status']),202)
+                if route=='/api/guard':
+                    principal=self.principal();fields(data,{'channels'},{'idempotency_key'});key=data.pop('idempotency_key',None);job=worker.submit('guard',dict(data,principal=principal),key);return self.send(dict(job=job['job'],status=job['status']),202)
+                if route.startswith('/api/stream/'):
+                    principal=self.principal();operation=route.rsplit('/',1)[1]
+                    from . import streams
+                    schema={'open':({'name','max_bytes','max_events'},{'expires_at'}),'append':({'session','channel','fragment','expected_sequence'},set()),'abort':({'session','reason'},set()),'finalize':({'session'},{'idempotency_key'}),'status':({'session'},set())}
+                    if operation not in schema:raise Error('OPERATION','Unknown reader stream operation')
+                    required,optional=schema[operation];fields(data,required,optional)
+                    with app.lock:
+                        if operation=='finalize':
+                            streams.state(app,data['session'],principal);key=data.pop('idempotency_key',None);job=worker.submit('stream-finalize',dict(data,principal=principal),key);return self.send(dict(job=job['job'],status=job['status']),202)
+                        if operation=='status':
+                            session,events,closed,channels=streams.state(app,data['session'],principal);return self.send(dict(session=session['id'],sequence=len(events),closed=bool(closed),bytes=len(channels['transport'].encode()),released=False))
+                        method={'open':streams.open_session,'append':streams.append,'abort':streams.abort}[operation];value=method(app,principal=principal,**data)
+                        if operation=='open':value=dict(session=value['id'],sequence=0,released=False)
+                        if operation=='abort':value=dict(session=data['session'],closed=True,released=False)
+                        return self.send(value)
                 self.operator()
                 if route=='/api/task':
-                    fields(data,{'operation','input'});return self.send(worker.submit(data['operation'],data['input']),202)
+                    fields(data,{'operation','input'},{'idempotency_key'});return self.send(worker.submit(data['operation'],data['input'],data.get('idempotency_key')),202)
                 if route=='/api/action':
                     fields(data,{'operation','input'});return self.send(action(app,data['operation'],data['input']))
                 if route=='/api/gpu-stop':

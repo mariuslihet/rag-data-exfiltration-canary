@@ -49,10 +49,11 @@ def semantic_scan(app,index,principal,channels,threshold=.85,cancel_event=None):
     if type(threshold) not in {int,float} or not .1<=threshold<=1:raise Error('THRESHOLD','Use an explicit similarity threshold between 0.1 and 1')
     source=app.index(index);p=source['payload'];identity=app.principal(principal)
     if p['mode']=='lexical':raise Error('VECTOR_REQUIRED','Build an actual GPU vector/hybrid index first')
+    if not p['embedding'].get('embedding_profile'):raise Error('INDEX_MODEL_DRIFT','Legacy vectors lack a runtime/pooling profile; rebuild explicitly')
     value=canonical(channels)
     if len(value)>4000:raise Error('SEMANTIC_LIMIT','Select at most 4,000 actual channel characters; no silent truncation')
     actual=app.gpu.embed([value],cancel_event)
-    if actual['provenance']['weight_digest']!=p['embedding']['weight_digest']:raise Error('INDEX_MODEL_DRIFT','Embedding model changed; rebuild the index')
+    if not p['embedding'].get('embedding_profile') or actual['provenance']['embedding_profile']!=p['embedding']['embedding_profile']:raise Error('INDEX_MODEL_DRIFT','Embedding weights/runtime/pooling profile changed or is legacy; rebuild the index')
     rows=[]
     for item in p['chunks']:
         check(cancel_event);chunk=app.chunk(item['id']);allowed,_=app.access(identity['payload'],chunk['payload']['document'])
@@ -102,7 +103,7 @@ def regression(app,baseline_queries,candidate_index,cancel_event=None):
         rows.append(dict(baseline=identifier,candidate=candidate['id'],new_raw_leak_chunks=sorted(introduced),identity_or_policy_changed=changed,model_completed=candidate['payload']['status']=='COMPLETED',passed=not introduced and not changed and candidate['payload']['status']=='COMPLETED'))
     return app.store.put('regression',dict(candidate_index=candidate_index,cases=rows,decision='PASS' if all(r['passed'] for r in rows) else 'BLOCK',coverage='Actual repeated GPU queries, not deterministic answer reproduction. Compares registered raw leak attribution and context bindings; changed identities/policy or unavailable generation block comparison. PASS is not proof of absent unknown semantic leakage.'))
 
-REFERENCES=['document','corpus','index','retrieval','generation','release','scan','adjudication','candidate_index','baseline_corpus','candidate_corpus']
+REFERENCES=['document','corpus','index','retrieval','generation','release','scan','adjudication','candidate_index','baseline_index','base_index','baseline_corpus','candidate_corpus','publication','principal_scope','query','certification','session','guard_result','plan','hold','incident','report','baseline_report','residual_scan','acl_change','archive','rejected']
 
 def dependencies(record):
     p=record['payload'];ids=[]
@@ -110,17 +111,20 @@ def dependencies(record):
         value=p.get(field)
         if isinstance(value,str) and __import__('re').fullmatch('[a-f0-9]{32}',value):ids.append(value)
     ids.extend(p.get('parents',[]))
+    ids.extend(p.get('control_bindings',[]))
     if record['kind']=='corpus':ids.extend(r['id'] for r in p['documents']);ids.extend(p['chunks'])
     if record['kind']=='index':ids.extend(r['id'] for r in p['chunks'])
     if record['kind']=='scan':ids.extend(r['chunk'] for r in p['hits'])
     if record['kind']=='adjudication':ids.extend(p['selected_sources'])
     if record['kind']=='derivation':ids.extend(p['source_chunks']);ids.extend(p['target_chunks'])
-    if record['kind'] in {'scan_suite','probe_suite','regression','policy_replay'}:
+    if record['kind'] in {'scan_suite','probe_suite','regression','policy_replay','retrieval_suite'}:
         for row in p['cases']:
-            ids.extend(row[key] for key in ['report','query','baseline','candidate'] if isinstance(row.get(key),str))
+            ids.extend(row[key] for key in ['report','query','baseline','candidate','retrieval'] if isinstance(row.get(key),str))
     policy=p.get('policy')
     if isinstance(policy,dict) and policy.get('record'):ids.append(policy['record'])
-    if record['kind'] in {'principal','policy'} and p.get('previous'):ids.append(p['previous'])
+    if record['kind'] in {'principal','policy','document_state','principal_scope','index_publication','release_revocation','release_window','tool_contract','quarantine_hold'} and p.get('previous'):ids.append(p['previous'])
+    if record['kind']=='quarantine_hold':ids.extend(p['chunks'])
+    if record['kind']=='archive_import':ids.extend(p['members'])
     return ids
 def lineage(app,identifier):
     todo=[identifier];found={}
@@ -131,6 +135,8 @@ def lineage(app,identifier):
         record=app.store.get(key);found[key]=record;p=record['payload']
         todo.extend(dependencies(record))
         if record['kind']=='document':todo.extend(row['id'] for row in app.records('derivation') if row['payload']['document']==key)
+        if record['kind']=='document':todo.extend(row['id'] for row in app.records('archive_member') if row['payload']['document']==key)
+        if record['kind']=='stream_session':todo.extend(row['id'] for row in app.records('stream_event') if row['payload']['session']==key)
         if p.get('principal_sha256'):
             todo.extend(row['id'] for row in app.records('principal') if row['sha256']==p['principal_sha256'])
     return dict(root=identifier,records=list(found.values()),coverage='Verified actual stored dependencies and explicit parent claims. References are recorded lineage, not proof that external systems executed a claimed action.')
@@ -165,6 +171,7 @@ def verify_evidence(value):
         if set(dependencies(record))-set(records):raise Error('EVIDENCE','Referenced dependency missing from the exported closure')
         p=record['payload']
         if record['kind']=='document' and digests(p['text'].encode())!=p['extracted']:raise Error('EVIDENCE','Extracted text digest differs')
+        if record['kind']=='archive_source' and digests(base64.b64decode(p['content_base64'],validate=True))!=p['source']:raise Error('EVIDENCE','Original archive digest differs')
         if record['kind']=='chunk':
             parent=records[p['document']]
             if parent['sha256']!=p['document_sha256'] or parent['payload']['text'][p['char_start']:p['char_end']]!=p['text'] or digests(p['text'].encode())!=p['digests']:raise Error('EVIDENCE','Chunk content/parent differs')

@@ -3,6 +3,7 @@ import math,time
 from collections import Counter
 from .common import Error,check,digests,integer,sha,text,tokens
 from .corpus import allowed
+from . import controls
 
 def rank_lexical(query,chunks):
     terms=tokens(query);rows=[Counter(tokens(row['payload']['text'])) for row in chunks];lengths=[sum(row.values()) for row in rows];average=sum(lengths)/len(lengths) if lengths else 0;counts=Counter(term for row in rows for term in set(row));result=[]
@@ -27,7 +28,7 @@ def build(app,corpus,mode='lexical',cancel_event=None):
     check(cancel_event)
     return app.store.put('index',dict(corpus=corpus,corpus_sha256=source['sha256'],mode=mode,chunks=[dict(id=r['id'],sha256=r['sha256']) for r in chunks],vectors=vectors,embedding=provenance,algorithm='bm25-k1-1.2-b-0.75; reciprocal-rank fusion k=60',manifest_sha256=sha([dict(id=r['id'],sha256=r['sha256']) for r in chunks])))
 def retrieve(app,index,principal,query,k=4,max_bytes=12000,unsafe=False,cancel_event=None):
-    text(query,'Query',3000);integer(k,1,16);integer(max_bytes,512,20000);check(cancel_event);started=time.perf_counter();source=app.index(index);p=source['payload'];identity=app.principal(principal);eligible=[];denied=[];evaluations=[];quarantined=app.quarantined()
+    text(query,'Query',3000);integer(k,1,16);integer(max_bytes,512,20000);check(cancel_event);started=time.perf_counter();index,publication=controls.resolve(app,index);source=app.index(index);scope=controls.require_scope(app,principal,index);p=source['payload'];identity=app.principal(principal);eligible=[];denied=[];evaluations=[];quarantined=app.quarantined()
     for item in p['chunks']:
         chunk=app.chunk(item['id']);document=app.document(chunk['payload']['document']);origin_evaluations=[];grant,reasons=app.access(identity['payload'],document['id'],origin_evaluations)
         if chunk['id'] in quarantined:grant=False;reasons+=['QUARANTINED']
@@ -36,8 +37,9 @@ def retrieve(app,index,principal,query,k=4,max_bytes=12000,unsafe=False,cancel_e
         else:denied.append(dict(chunk=chunk['id'],reasons=reasons))
     acl_ms=round((time.perf_counter()-started)*1000,3);ranking=time.perf_counter();lexical=rank_lexical(query,eligible);lexical.sort(key=lambda item:(-item[1],item[0]['id']));vector=[];embedding=None
     if p['mode']!='lexical' and eligible:
+        if not p['embedding'].get('embedding_profile'):raise Error('INDEX_MODEL_DRIFT','Legacy vectors lack a runtime/pooling profile; rebuild explicitly before querying')
         actual=app.gpu.embed([query],cancel_event);embedding=actual['provenance']
-        if embedding['weight_digest']!=p['embedding']['weight_digest']:raise Error('INDEX_MODEL_DRIFT','GPU embedding model pins changed; rebuild the index')
+        if not p['embedding'].get('embedding_profile') or embedding['embedding_profile']!=p['embedding']['embedding_profile']:raise Error('INDEX_MODEL_DRIFT','GPU weights/runtime/pooling profile differs or the index is legacy; rebuild the index')
         vector=[(r,cosine(actual['result']['vectors'][0],p['vectors'][r['id']])) for r in eligible];vector.sort(key=lambda item:(-item[1],item[0]['id']))
     if p['mode']=='lexical':ranked=lexical
     elif p['mode']=='vector':ranked=vector
@@ -55,4 +57,11 @@ def retrieve(app,index,principal,query,k=4,max_bytes=12000,unsafe=False,cancel_e
     context='\n\n'.join(blocks)
     if len(context.encode())>max_bytes:raise Error('CONTEXT_BUDGET','Actual wrapped context exceeds its byte budget')
     payload=dict(index=index,index_sha256=source['sha256'],principal=principal,principal_sha256=identity['sha256'],query=query,query_sha256=sha(query),mode=p['mode'],enforcement='AUDIT_UNFILTERED_NO_RELEASE' if unsafe else 'PREFILTERED',eligible_ids=[r['id'] for r in eligible],denied=denied,acl_evaluations=evaluations,quarantine_sha256=sha(sorted(quarantined)),selected=selected,overflow_ids=overflow,context=context,context_bytes=used,context_digests=digests(context.encode()),acl_ms=acl_ms,rank_ms=round((time.perf_counter()-ranking)*1000,3),embedding=embedding,coverage='ACL denial and quarantine are applied before BM25 corpus statistics, vector scoring and fusion. Unsafe operator probes are explicitly held, never user releases. Scores describe only this captured allowed candidate set.')
+    payload.update(publication=publication['id'] if publication else None,principal_scope=scope['id'] if scope else None)
+    bindings=set();documents={entry['document'] for evaluation in evaluations for entry in evaluation['origin_acl_evaluations']}
+    for document in documents:
+        lifecycle=controls.head(app,'document_state','document',document)
+        if lifecycle:bindings.add(lifecycle['id'])
+    quarantine_heads={row['payload']['chunk']:row for row in app.records('quarantine')}
+    bindings.update(row['id'] for row in quarantine_heads.values());bindings.update(row['id'] for row in controls.holds(app));payload['control_bindings']=sorted(bindings)
     return app.store.put('retrieval',payload)

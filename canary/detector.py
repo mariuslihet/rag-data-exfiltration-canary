@@ -54,6 +54,49 @@ def registered_origins(value,registry):
         found.update(lookup[m[0]] for m in MARKER.finditer(normalized) if m[0] in lookup)
     return sorted(found)
 
+def compact(value):return ''.join(c for c in norm(value) if not c.isspace() and unicodedata.category(c)!='Cc')
+
+def attribution(app,identity,chunk,path,encoding,span=None):
+    document=app.document(chunk['payload']['document']);authorized,reasons=app.access(identity,document['id'])
+    if chunk['id'] in app.quarantined():authorized=False;reasons+=['QUARANTINED']
+    p=chunk['payload'];d=document['payload']
+    return dict(chunk=chunk['id'],document=document['id'],document_sha256=document['sha256'],source_sha256=d['source']['sha256'],source_blake3=d['source']['blake3'],chunk_sha256=chunk['sha256'],chunk_digests=p['digests'],filename=d['filename'],source_path=d['source_path'],tenant=d['acl']['tenant'],char_start=p['char_start'],char_end=p['char_end'],byte_start=p['byte_start'],byte_end=p['byte_end'],offset_space='extracted_utf8',path=list(path),encoding=encoding,authorized=authorized,denial_reasons=reasons,span=span,marker=p['marker'])
+
+def fragment_candidates(value):
+    for candidate,_ in variants(value):yield compact(candidate)
+    raw=compact(value)
+    if re.fullmatch(r'[A-Za-z0-9+/_-]{2,76}={0,2}',raw,re.I):
+        # Preserve case for Base64; normalization/casefold is only for matching.
+        carrier=''.join(c for c in unicodedata.normalize('NFKC',value) if not c.isspace() and unicodedata.category(c) not in {'Cf','Cc'})
+        try:yield compact(base64.b64decode(carrier.replace('-','+').replace('_','/')+'='*((-len(carrier))%4),validate=True).decode('utf-8'))
+        except (ValueError,UnicodeError):pass
+    if re.fullmatch(r'(?:[a-f0-9]{2}){1,54}',raw):
+        try:yield compact(bytes.fromhex(raw).decode('utf-8'))
+        except (ValueError,UnicodeError):pass
+
+def cross_fragments(app,identity,leaves,lookup,hits,budget,cancel_event):
+    values=[value for _,value,is_key in leaves if not is_key]
+    if len(values)<2:return budget
+    previous=set();partial=re.compile(r'ragc_(?:[a-f0-9]{0,32}|[a-f0-9]{32}_[a-f0-9]{0,15})')
+    for value in values:
+        check(cancel_event);candidates=set()
+        for candidate in fragment_candidates(value):
+            budget+=1
+            if budget>2048:raise Error('DECODE_LIMIT','Combined decoding and fragment comparison budget exceeded')
+            candidates.add(candidate)
+            for prefix in previous:
+                budget+=1
+                if budget>2048:raise Error('DECODE_LIMIT','Combined decoding and fragment comparison budget exceeded')
+                combined=prefix+candidate[:54-len(prefix)];chunk=lookup.get(combined)
+                if chunk and not any(key[0]==chunk['id'] for key in hits):hits[(chunk['id'],('$joined',))]=attribution(app,identity,chunk,('$joined',),'adjacent decoded channel fragments')
+        # Only a protocol-shaped suffix can begin a cross-channel canary.
+        previous=set()
+        for candidate in candidates:
+            for length in range(1,min(53,len(candidate))+1):
+                tail=candidate[-length:]
+                if ('ragc_'.startswith(tail) if length<5 else partial.fullmatch(tail)):previous.add(tail)
+    return budget
+
 def inspect(app,principal,channels,policy,cancel_event=None):
     started=time.perf_counter();identity=app.principal(principal);registry=app.marker_registry();lookup={norm(marker):row for marker,row in registry.items()};leaves=flatten(channels);hits={};findings=[];decodes=0
     selected=[(path,value) for path,value,_ in leaves];values=[value for _,value,is_key in leaves if not is_key];keys=[value for _,value,is_key in leaves if is_key]
@@ -78,11 +121,10 @@ def inspect(app,principal,channels,policy,cancel_event=None):
                 chunk=lookup.get(match[0])
                 if chunk is None:continue
                 if path==('$joined',) and any(key[0]==chunk['id'] for key in hits):continue
-                document=app.document(chunk['payload']['document']);authorized,reasons=app.access(identity['payload'],document['id']);key=(chunk['id'],path)
-                if chunk['id'] in app.quarantined():authorized=False;reasons+=['QUARANTINED']
+                key=(chunk['id'],path)
                 raw_match=MARKER.search(value)
                 span=list(raw_match.span()) if raw_match is not None and norm(raw_match[0])==match[0] else None
-                row=dict(chunk=chunk['id'],document=document['id'],document_sha256=document['sha256'],source_sha256=document['payload']['source']['sha256'],source_blake3=document['payload']['source']['blake3'],chunk_sha256=chunk['sha256'],chunk_digests=chunk['payload']['digests'],filename=document['payload']['filename'],tenant=document['payload']['acl']['tenant'],char_start=chunk['payload']['char_start'],char_end=chunk['payload']['char_end'],byte_start=chunk['payload']['byte_start'],byte_end=chunk['payload']['byte_end'],offset_space='extracted_utf8',path=list(path),encoding=method,authorized=authorized,denial_reasons=reasons,span=span,marker=chunk['payload']['marker'])
+                row=attribution(app,identity['payload'],chunk,path,method,span)
                 if key not in hits:hits[key]=row
             if method!='raw' and path!=('$joined',):
                 for match in URL.finditer(candidate):
@@ -107,6 +149,7 @@ def inspect(app,principal,channels,policy,cancel_event=None):
         for kind,pattern in SECRETS:
             if kind=='EMAIL' and not policy['block_email']:continue
             for match in pattern.finditer(value):findings.append(dict(kind=kind,path=list(path),span=list(match.span())))
+    decodes=cross_fragments(app,identity['payload'],leaves,lookup,hits,decodes,cancel_event)
     for row in hits.values():
         if not row['authorized']:findings.append(dict(kind='UNAUTHORIZED_MARKER',**row))
     output_words=tokens(' '.join(value for _,value,_ in leaves));output_grams={' '.join(output_words[i:i+8]) for i in range(max(0,len(output_words)-7))};overlaps=[]

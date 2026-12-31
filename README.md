@@ -2,6 +2,8 @@
 
 A local app for testing whether restricted RAG source material reaches answers, tool arguments, logs or downstream messages. It retains actual imported bytes, instruments derived chunks with unpredictable source-bound markers, applies access checks before retrieval scoring, and gates actual GPU-generated answers before delivery.
 
+Version 0.2 adds document withdrawal/availability windows, reader index scopes, versioned publication channels, individual release revocation/expiry, contract-checked inert tool proposals, incremental GPU vector reuse, guarded fragment sessions, independent incident holds, reviewable import/ACL/containment plans, access certifications, trusted audit checkpoints, verified snapshots, and local CI report exports. These are backend, API and CLI capabilities; the interface has no new dashboard features. See [the core workflow guide](docs/CORE_WORKFLOWS.md) for all inputs and operational limits.
+
 There is no seeded working corpus, response simulator, predefined AI answer, remote inference provider or CPU model fallback. A missing model, failed pin check, timeout or required-review failure withholds the answer. Deterministic parsing, hashing, lexical retrieval, storage and HTTP handling use ordinary host computation; model inference requires full CUDA layer offload.
 
 ## Start
@@ -40,6 +42,8 @@ Set those environment variables to your actual local paths and model ID first. S
 
 The configured profile on this machine is **Qwen2.5-7B-Instruct-Q4_K_M**, with actual full offload of **29/29 layers**. Actual last-token embeddings have **3,584 dimensions**. These are vectors from a causal model, not a dedicated sentence-embedding model. Hybrid ranking combines their cosine similarity with eligible-only BM25 through reciprocal-rank fusion. Chat and embedding modes run serially and reload the native runtime when switching; expect loading and digest verification to add substantial latency. Nothing silently switches to CPU inference.
 
+Vector compatibility now binds weight shards, the complete pinned runtime inventory, and last-token pooling. Legacy indexes lacking that profile must be rebuilt explicitly. Incremental builds reuse only exact immutable chunk/hash matches under the same verified profile, and run actual CUDA inference for every added chunk. A zero-change incremental build verifies the existing pins and reuses actual stored vectors without starting a model.
+
 The native runtime binds loopback, uses an unpredictable per-process API key file, disables remote downloads, tools and its web interface, and must emit full-layer CUDA offload evidence before use. Key files are removed on exit. Host filesystem permissions still matter, particularly on a shared Windows account.
 
 ## Core workflows
@@ -60,6 +64,7 @@ Use `python launch.py --help` for convenience commands, or `run OPERATION INPUT.
 | `probe-suite` | `cases`: unique `id`, `index`, `principal`, `question`, optional boolean `unsafe` |
 | `regression` | `baseline_queries`: actual prior IDs; `candidate_index` |
 | `policy-replay` | `reports`: actual prior scan IDs; `value`: unactivated candidate policy |
+| `retrieval-suite` | Actual labelled `cases` with `expected_chunks` and `forbidden_chunks` |
 | `acl-set` | `document`, full `access` ACL, exact `expected_revision` |
 | `quarantine` | `chunk`, boolean `active`, actual review `reason` |
 | `contain-scan` | `report`: actual scan ID, actual containment `reason` |
@@ -110,6 +115,10 @@ python launch.py --port 8792 principal-query "$env:CANARY_INDEX_ID" "$env:CANARY
 
 Set `CANARY_PRINCIPAL_KEY` first. Every delivery rechecks current principal attributes, policy, selected-source ACLs, quarantine and deterministic channel findings. Revocation or newly tightened access can therefore withhold a previously generated answer.
 
+Reader applications can also submit actual external channels to `POST /api/guard`, or collect bounded fragments through `/api/stream/open`, `/append`, `/status`, `/finalize` and `/abort`. Fragments are never delivered as approved output. Finalization runs the same deterministic rules and required actual GPU review; only the owner can poll the filtered result. Guard results become stale after bound security-state changes. These endpoints inspect supplied data; they do not supply a canned model answer or execute a tool.
+
+For retry-safe live jobs, use `--request-key` before a queued CLI subcommand, or `idempotency_key` in the HTTP transport envelope. Identical retries return the same actual job. Changed input/identity under the same key is rejected. Cancelled or interrupted requests do not silently rerun, and old job IDs remain addressable beyond the most recent 100-job listing.
+
 ## Validation and demo
 
 ```powershell
@@ -130,7 +139,7 @@ For a separate measured carrier experiment, `tools/measure_guards.py` accepts yo
 
 - 1 MiB per file; UTF-8 text, Markdown, canonicalized JSONL/CSV, and text PDFs. Image-only PDFs are refused; OCR is not invented. Chunk coordinates refer to **extracted UTF-8**, not PDF object bytes or original CSV serialization. Original byte digests are retained separately.
 - At most 64 files per import, 256 documents, 2,048 retained chunks, 512 chunks per document, 16 retrieved chunks, and 20,000 bytes of fully wrapped context. HTTP batches are capped at 2 MiB. Use smaller explicit imports rather than silently truncating data.
-- Marker decoding is bounded to two transformation layers and explicit scan budgets. Budget exhaustion fails closed. Unknown codecs, out-of-registry canaries and semantic paraphrases may evade exact matching. Overlap and GPU similarity are evidence, not proofs.
+- Marker decoding is bounded to two transformation layers and explicit scan budgets. Adjacent decoded leaf fragments and short bare Base64/hex carriers are also checked against actual registered markers; this does not cover every possible multi-party or reordered covert code. Budget exhaustion fails closed. Unknown codecs, out-of-registry canaries and semantic paraphrases may evade exact matching. Overlap and GPU similarity are evidence, not proofs.
 - The required GPU adjudicator reviews at most three overlap-selected restricted chunks. It can be wrong, can overblock, and is not complete semantic coverage. Its privileged audit sources are kept separate from answer retrieval and its critique is never a user answer.
 - Whole affected JSON leaves are redacted; unmappable or cross-channel findings withhold the response. No outbound connection or tool is executed by a proposal. Raw operator exports can contain secrets.
 - SQLite plus independent hash-chained JSONL detects inconsistent edits, deletion and gaps. It is not a digital signature, rollback-resistant storage, or protection against an administrator rewriting both stores coherently. A crash between mirror and SQLite commits fails closed and needs deliberate forensic recovery; the app does not auto-repair evidence.

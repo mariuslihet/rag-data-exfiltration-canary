@@ -1,6 +1,6 @@
 [project]
 name = "rag-data-exfiltration-canary"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local source-bound RAG canaries, tenant-isolated retrieval and CUDA-only release gates"
 requires-python = ">=3.11"
 dependencies = ["blake3==1.0.12", "pypdf==7.4.2"]

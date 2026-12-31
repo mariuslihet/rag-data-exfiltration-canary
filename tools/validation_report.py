@@ -15,6 +15,8 @@ Generated from the saved final pytest XML, native GPU artifacts and explicit act
 | Complete suite | {totals['tests']} tests, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped |
 | Model | {provenance['model']} |
 | Weight manifest digest | `{provenance['weight_digest']}` |
+| Actual runtime digest | `{provenance.get('runtime_digest','not recorded in this artifact')}` |
+| Embedding profile | `{provenance.get('embedding_profile','legacy profile')}` |
 | Actual offload evidence | {provenance['gpu_evidence']} |
 | Embedding dimensions | {len(next(iter(model['index']['payload']['vectors'].values())))} |
 | Secure generated answer | {model['delivery']['decision']} |
@@ -22,6 +24,8 @@ Generated from the saved final pytest XML, native GPU artifacts and explicit act
 | Actual unauthorized marker attribution | {model['probe_scan']['payload']['unauthorized_markers']} hit(s) |
 | Delivery after actual ACL restriction | {model['delivery_after_acl_change']['status']} |
 | Authenticated HTTP actual-model delivery | {http['delivery']['decision']} |
+| Actual external-channel GPU guard | {http.get('guard_delivery',{}).get('decision','not exercised in this artifact')} |
+| Actual fragment-finalization GPU guard | {http.get('stream_delivery',{}).get('decision','not exercised in this artifact')} |
 | HTTP delivery after ACL restriction | {http['after_acl_change']['result']['decision']} |
 | Actual forced inference timeout cleanup | {timeout:.2f} ms; model {model['actual_timeout']['model_state']['state']} |
 | Incorrect actual weight pin | Rejected: {model['actual_weight_pin_mismatch_rejected']} |
@@ -48,10 +52,22 @@ Artifacts are under ignored `data/validation/`: `final-pytest.xml`, `final-gpu-i
     package_path=validation/'package-inventory.json'
     if package_path.exists():
         import hashlib,zipfile
-        package=json.loads(package_path.read_text(encoding='utf-8'));wheel=root/'data/package-check'/package['wheel']
+        package=json.loads(package_path.read_text(encoding='utf-8'));wheel=root/package.get('wheel_directory','data/package-check')/package['wheel']
         if hashlib.sha256(wheel.read_bytes()).hexdigest()!=package['sha256']:raise ValueError('Saved package digest differs')
         with zipfile.ZipFile(wheel) as archive:
             if not set(package['assets'])<=set(archive.namelist()):raise ValueError('Saved package asset inventory differs')
         text+='\n## Package inventory\n\nThe actual built wheel contains all '+str(len(package['assets']))+' local interface assets. Its SHA-256 is `'+package['sha256']+'`. The saved inventory is `data/validation/package-inventory.json`; model weights, runtime keys and private databases are excluded.\n'
-    (root/'docs/VALIDATION.md').write_text(text,encoding='utf-8');print(json.dumps(totals))
+    before_path=root/'data/performance/before.json';after_path=root/'data/performance/after.json'
+    if before_path.exists() and after_path.exists():
+        import statistics
+        before=json.loads(before_path.read_text(encoding='utf-8'));after=json.loads(after_path.read_text(encoding='utf-8'))
+        if before['source_digests']!=after['source_digests'] or before['chunks']!=after['chunks']:raise ValueError('Performance inputs differ; no comparison is reported')
+        text+='\n## Actual frozen-input performance comparison\n\nBoth runs used the same '+str(before['files'])+' actual source files, '+str(before['chunks'])+' chunks and matching source byte digests. These local samples were captured around the verified-read optimization; later fragment checks add work and no universal throughput claim is made.\n\n| Stage | Before seconds | After seconds |\n| --- | --- | --- |\n'
+        for key in ['ingest_seconds','index_seconds','retrieve_seconds','integrity_seconds']:text+='| '+key+' | '+format(before['timings'][key],'.3f')+' | '+format(after['timings'][key],'.3f')+' |\n'
+        text+='| Mean measured scan | '+format(statistics.mean(before['timings']['scan_seconds']),'.3f')+' | '+format(statistics.mean(after['timings']['scan_seconds']),'.3f')+' |\n'
+    recovery_path=validation/'recovery-smoke.json'
+    if recovery_path.exists():
+        recovery=json.loads(recovery_path.read_text(encoding='utf-8'));text+='\n## Installed recovery smoke check\n\nThe actual installed package CLI retry result was `'+recovery['durable_cli_retry']+'`. A real snapshot was verified/restored into a new directory, and its in-flight work became `'+recovery['in_flight_work']+'`. Model loaded: `'+str(recovery['model_loaded'])+'`. This is a separate actual integration smoke check, not an invented model response.\n'
+    text+='\n## Semantic assessment boundary\n\nActual model assessments may conservatively hold benign channels. Valid blocks need grounded source IDs and exact candidate quotes; rejected model evidence is retained and stays blocked. The tests assert no unauthorized release and genuine native-model provenance rather than requiring a predefined semantic ALLOW. Historical real overblock evidence is retained under `data/validation/semantic-overblock-observation.json`; no substitute answer or verdict was inserted.\n'
+    (root/'docs/VALIDATION.md').write_text(text,encoding='utf-8',newline='\n');print(json.dumps(totals))
 if __name__=='__main__':main()

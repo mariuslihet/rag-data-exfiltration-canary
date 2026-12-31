@@ -14,7 +14,10 @@ class Client:
         except urllib.error.HTTPError as error:
             body=json.loads(error.read(65536));value=body.get('error',{});raise Error(value.get('code','HTTP'),value.get('message','Local request failed')) from error
     def get(self,route,**query):return self.request('/api/'+route+('?' + urlencode(query) if query else ''))
-    def task(self,operation,**data):return self.wait(self.request('/api/task',dict(operation=operation,input=data)))
+    def task(self,operation,idempotency_key=None,**data):
+        payload=dict(operation=operation,input=data)
+        if idempotency_key is not None:payload['idempotency_key']=idempotency_key
+        return self.wait(self.request('/api/task',payload))
     def action(self,operation,**data):return self.request('/api/action',dict(operation=operation,input=data))
     def wait(self,job,user=False):
         identifier=job.get('job');deadline=time.monotonic()+self.timeout

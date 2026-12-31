@@ -3,7 +3,10 @@ import hashlib,json,math,os,re,secrets,socket,subprocess,threading,time,urllib.r
 from pathlib import Path
 from .common import Error,canonical,check,parse,read,sha
 
-PROMPT_VERSION='rag-canary-v1'
+PROMPT_VERSION='rag-canary-v2-grounded'
+
+def embedding_profile(value):
+    return sha(dict(weights=value['files'],runtime=value['runtime_files'],pooling='last',format='causal-last-v1'))
 def verify_manifest(path):
     value=parse(read(path))
     if value.get('backend')!='llama-cuda' or value.get('model') not in value.get('files',{}) or value.get('runtime') not in value.get('runtime_files',{}):raise Error('MODEL_PINS','Invalid local CUDA manifest')
@@ -53,7 +56,7 @@ class GPU:
                 if ready:
                     match=re.search(r'offloaded (\d+)/(\d+) layers to GPU',log.read_text(encoding='utf-8',errors='replace'))
                     if not match or match[1]!=match[2] or int(match[1])==0:raise Error('GPU_OFFLOAD','Full model-layer CUDA offload was not confirmed')
-                    self.mode=mode;self.meta=dict(state='ready',mode=mode,backend='llama-cuda',model=value['model_id'],quantization=value.get('quantization') or (re.search(r'Q\d_[A-Z_]+',value['model_id']).group(0) if re.search(r'Q\d_[A-Z_]+',value['model_id']) else 'unspecified in pinned model ID'),weight_digest=digest,gpu_evidence=match[0],prompt_version=PROMPT_VERSION,embedding_method='last-token pooling from the pinned causal model' if mode=='embedding' else None);return
+                    self.mode=mode;self.meta=dict(state='ready',mode=mode,backend='llama-cuda',model=value['model_id'],quantization=value.get('quantization') or (re.search(r'Q\d_[A-Z_]+',value['model_id']).group(0) if re.search(r'Q\d_[A-Z_]+',value['model_id']) else 'unspecified in pinned model ID'),weight_digest=digest,runtime_digest=sha(value['runtime_files']),embedding_profile=embedding_profile(value),gpu_evidence=match[0],prompt_version=PROMPT_VERSION,embedding_method='last-token pooling from the pinned causal model' if mode=='embedding' else None);return
                 time.sleep(.2)
             raise Error('GPU_START_TIMEOUT','Actual model startup exceeded its bound')
         except BaseException:self.close();raise
