@@ -22,7 +22,7 @@ Generated from the saved final pytest XML, native GPU artifacts and explicit act
 | Secure generated answer | {model['delivery']['decision']} |
 | Unsafe single-source operator probe | {observed}; release {model['probe_release']['payload']['decision']} |
 | Actual unauthorized marker attribution | {model['probe_scan']['payload']['unauthorized_markers']} hit(s) |
-| Delivery after actual ACL restriction | {model['delivery_after_acl_change']['status']} |
+| Delivery after actual ACL restriction | {model['delivery_after_acl_change']['decision']} / {model['delivery_after_acl_change']['status']} |
 | Authenticated HTTP actual-model delivery | {http['delivery']['decision']} |
 | Actual external-channel GPU guard | {http.get('guard_delivery',{}).get('decision','not exercised in this artifact')} |
 | Actual fragment-finalization GPU guard | {http.get('stream_delivery',{}).get('decision','not exercised in this artifact')} |
@@ -69,5 +69,42 @@ Artifacts are under ignored `data/validation/`: `final-pytest.xml`, `final-gpu-i
     if recovery_path.exists():
         recovery=json.loads(recovery_path.read_text(encoding='utf-8'));text+='\n## Installed recovery smoke check\n\nThe actual installed package CLI retry result was `'+recovery['durable_cli_retry']+'`. A real snapshot was verified/restored into a new directory, and its in-flight work became `'+recovery['in_flight_work']+'`. Model loaded: `'+str(recovery['model_loaded'])+'`. This is a separate actual integration smoke check, not an invented model response.\n'
     text+='\n## Semantic assessment boundary\n\nActual model assessments may conservatively hold benign channels. Valid blocks need grounded source IDs and exact candidate quotes; rejected model evidence is retained and stays blocked. The tests assert no unauthorized release and genuine native-model provenance rather than requiring a predefined semantic ALLOW. Historical real overblock evidence is retained under `data/validation/semantic-overblock-observation.json`; no substitute answer or verdict was inserted.\n'
+    governed_path=validation/'gpu-governed-workflows.json'
+    if governed_path.exists():
+        governed=json.loads(governed_path.read_text(encoding='utf-8'));native=governed['actual_generation']['payload']['model'];measured=governed['guard_suite']['payload']['metrics'];rebuilt=governed['rebuilt']['payload']
+        if native['status']!='AVAILABLE' or native['provenance']['gpu_evidence']!='offloaded 29/29 layers to GPU' or not governed['verification']['valid'] or governed['stop']['state']!='not loaded':raise ValueError('Governed core workflow evidence is incomplete or native GPU provenance/cleanup failed')
+        text+='\n## Actual governed-source integration\n\nThe 0.3 integration imported actual local project Markdown/text files into an isolated state, applied compartment/purpose and retrieval restrictions, reused actual vectors in a verified federation, and authenticated with an independently scoped expiring reader key. It ran actual CUDA generation and source-bound external guards.\n\n| Check | Actual observation |\n| --- | --- |\n'
+        rows=[('Governed generated answer',governed['delivery']['decision']),('Source-bound external guard',governed['source_guard']['decision']),('Actual valid semantic suite reviews',measured['actual_adjudications']),('Actual rejected semantic suite reviews',measured['rejected_adjudications']),('Review unavailable without actual output',measured.get('unavailable_without_output','not recorded')),('Labelled carrier detections',measured['true_positive']),('Labelled false positives',measured['false_positive']),('Labelled false negatives',measured['false_negative']),('Unavailable/rejected cases',measured['unavailable']),('Exact original vectors reused on source update',len(rebuilt['reused_chunks'])),('New actual CUDA embeddings on source update',len(rebuilt['embedded_chunks'])),('Historical integrity after source supersession',governed['verification']['valid']),('Model after integration',governed['stop']['state'])]
+        for label,value in rows:text+='| '+label+' | '+str(value)+' |\n'
+        text+='\nReceipt observation: '+('an actual currently approved output received a live receipt and the receipt failed after a real policy change.' if governed.get('receipt') else 'the actual model held the output, so receipt creation was refused; no approved output or receipt was fabricated.')+' The focused deterministic-policy HTTP tests separately check receipt creation, expiry requirements, revocation and credential isolation without simulating a model. Raw real rejected evidence is preserved in `data/validation/governed-rejected-adjudication.json`. The full new integration artifact is `data/validation/gpu-governed-workflows.json`.\n'
+    installed_path=validation/'installed-0.3-smoke.json';remaining_path=validation/'installed-remaining-core-smoke.json';log_path=validation/'actual-log-file-smoke.json'
+    if installed_path.exists() and remaining_path.exists():
+        installed=json.loads(installed_path.read_text(encoding='utf-8'));remaining=json.loads(remaining_path.read_text(encoding='utf-8'))
+        if not installed['integrity']['valid'] or not remaining['verification']['valid'] or installed['model_loaded'] or remaining['model_loaded']:raise ValueError('Installed core integration did not verify or unexpectedly loaded a model')
+        text+='\n## Actual installed core operations\n\nThe isolated installed '+installed['version']+' wheel exposed '+str(installed['operations'])+' queued operations and '+str(installed['actions'])+' actions. Actual file inputs exercised contextual access, source manifests, scoped keys, minimized scans, federation inspection, source diffs with text omitted, policy enable/disable, log reset and logical source withdrawal. Managed-source federation became unservable while historical integrity remained valid. No model was loaded for these deterministic controls. Saved artifacts: `installed-0.3-smoke.json` and `installed-remaining-core-smoke.json`.\n'
+    if log_path.exists():
+        actual_log=json.loads(log_path.read_text(encoding='utf-8'))
+        if not actual_log['integrity']['valid'] or not actual_log['snapshot_verified'] or actual_log['model_loaded']:raise ValueError('Actual log-file integration did not verify')
+        text+='\nThe installed incremental log scanner read '+str(actual_log['source_bytes'])+' actual bytes from completed native CUDA runtime output across '+str(len(actual_log['polls']))+' polls, then verified the retained cursor evidence and snapshot. PASS/BLOCK observations are not supplied accuracy labels or approved releases. No raw log text is copied into the summary artifact `actual-log-file-smoke.json`.\n'
+    governed_recovery_path=validation/'governed-recovery-smoke.json'
+    if governed_recovery_path.exists():
+        recovered=json.loads(governed_recovery_path.read_text(encoding='utf-8'))
+        if not recovered['restoration']['valid'] or not recovered['current_verification']['valid'] or recovered['model_loaded'] or any(recovered['credential_enabled']):raise ValueError('Actual governed-state recovery did not preserve required controls')
+        text+='\nThe final installed package also verified and restored an actual completed GPU workspace into an independent new directory. Its '+str(len(recovered['current_verification']['unservable_indexes']))+' superseded source indexes remained unservable, revoked reader keys remained disabled, and '+str(recovered['current_manifest_sources'])+' currently authorized source entries were available through a metadata-only manifest. Context, attributes, overlays and actual stored vectors survived. No model configuration was copied and no inference was replayed. Artifact: `governed-recovery-smoke.json`.\n'
+    live_path=validation/'live-0.3-smoke.json'
+    if live_path.exists():
+        live=json.loads(live_path.read_text(encoding='utf-8'))
+        if not live['verification']['valid'] or live['status']['gpu']['state']!='not loaded' or any(live['status']['counts'].values()) or live['status']['audit']['events']!=0:raise ValueError('Live smoke state differs from its explicit empty-registry/unloaded claim')
+        text+='\n## Updated local service\n\nRead-only checks confirmed '+str(len(live['capabilities']['operations'])+len(live['capabilities']['actions']))+' registered operations/actions in the updated running service, matching the final source. Existing source/answer counts and audit events remained zero, and actual served asset bytes matched the local interface files. The service model was unloaded. Artifact: `live-0.3-smoke.json`.\n'
+    receipt_path=validation/'actual-gpu-receipt-smoke.json'
+    if receipt_path.exists():
+        receipt_run=json.loads(receipt_path.read_text(encoding='utf-8'));native=receipt_run['generation']['payload']['model']
+        if native['status']!='AVAILABLE' or native['provenance']['gpu_evidence']!='offloaded 29/29 layers to GPU' or not receipt_run['integrity']['valid'] or receipt_run['model_after_test']['state']!='not loaded':raise ValueError('Additional actual GPU receipt check did not verify native provenance, integrity and cleanup')
+        text+='\n## Additional actual-model receipt check\n\nA fresh query repeated an actual prior question against its retained authorized index, using the final installed package and pinned CUDA model. Actual answer decision: `'+receipt_run['actual_delivery']['decision']+'`. '
+        if receipt_run.get('receipt'):
+            if not receipt_run['before_revocation']['valid'] or receipt_run['after_revocation']['valid']:raise ValueError('Actual approved receipt did not respond correctly to revocation')
+            text+='The actual approved output received a live receipt, its initial check passed, and an actual per-result revocation invalidated it. '
+        else:text+='The actual held output was refused a receipt without substituting a response. '
+        text+='The model was unloaded afterward. This is additional measured integration evidence, not an expected answer supplied by the script. Artifact: `actual-gpu-receipt-smoke.json`.\n'
     (root/'docs/VALIDATION.md').write_text(text,encoding='utf-8',newline='\n');print(json.dumps(totals))
 if __name__=='__main__':main()

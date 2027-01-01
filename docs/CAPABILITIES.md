@@ -58,3 +58,25 @@ The application starts empty. Every record, vector, answer and metric below come
 Additional core capabilities include optimistic revision checks, delivery-time ACL/policy/identity rechecks, observed origin ACL inheritance after later restrictions, cross-ACL marker laundering quarantine, scan-driven containment, corpus version comparisons, candidate policy dry runs, one-time key display, queue cancellation and restart interruption handling. `policy-replay` rescans real stored channels with an unactivated candidate policy and reports changes; it does not invent an AI verdict or change the active policy.
 
 The [0.2 core workflow guide](CORE_WORKFLOWS.md) documents additional backend capabilities: lifecycle/expiry controls, index scopes and channels, individual release withdrawal/expiry, contract-checked proposals, independent incident holds, exact-vector incremental indexing, staleness-checked access certificates, prepared imports, safe ZIP documents, guarded fragment sessions, durable idempotency, reviewable ACL/containment plans, measured quality/retrieval gates, rollback checkpoints, consistent snapshots and verified new-directory restore, SARIF/JUnit exports, grounded semantic evidence, and cache-safe faster verification. No dashboard code was added for this extension.
+
+## Core extension in 0.3
+
+The [0.3 workflow guide](CORE_0_3.md) covers 38 additional registered operations, bringing the core API/CLI interface to 101. This count measures registered callable operations, rather than counting individual controls or test assertions as features.
+
+| Capability group | Enforced behavior |
+| --- | --- |
+| Compartment and purpose access | Operator-assigned context and source attributes alongside ordinary ACLs, including observed source origins. |
+| Retrieval governance | Required tags before scoring; restrictive chunk/byte budgets, score floor, source/document diversity and normalized-text deduplication. |
+| Verified federation | Unique actual index union, compatible profiles, exact stored-vector reuse, recursive member scope/policy enforcement. |
+| Managed source revisions | Reviewed actual-byte updates, exact retained-source diffs, attribute inheritance, optional prior-document withdrawal and stale source-index refusal. |
+| Independent reader credentials | Random one-time keys, owner revision, explicit operations/indexes, mandatory expiry, rotation/revocation and delivery binding. |
+| Contextual egress policy | Restrictive tenant/reader overlays used by generation, guards, streams and scans; contextual replay without activation. |
+| Content-minimized scans | Actual finding/count/hash evidence without retaining raw supplied channel values in minimized results or batch labels. |
+| Redacted summaries | Verified metadata-only exports and comparison against retained originals. Minimized scans also export real SARIF findings. |
+| Authorized source manifests | Paginated actual permitted IDs/digests, no denied-source identifiers or text; stale continuations refused. |
+| Source-bound guards | Validate actual declared source membership, hashes and current access before the real release guard, then recheck on delivery. |
+| Live delivery receipts | Current approved-output digests with explicit expiry and live invalidation; no offline signature/consumption claim. |
+| Measured guard evaluations | Actual CUDA reviews when required, separate unavailable/rejected cases, exact-input resume, comparisons, thresholds and JUnit. |
+| Incremental actual-file logs | Read-only appended UTF-8 bytes, prefix/file-identity checks, bounded carrier overlap, witnessed offsets and explicit rotation recovery. |
+
+Core changes are exercised using isolated actual records/files, real authenticated HTTP calls and opt-in native CUDA inference. Tests that intentionally configure deterministic-only policy make that choice explicit and do not simulate a model response. Raw real model rejections remain retained rather than being rewritten to satisfy expected labels.

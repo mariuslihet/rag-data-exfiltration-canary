@@ -90,7 +90,7 @@ def validate_directory(work,manifest,checkpoint=None):
             from .checkpoints import evaluate
             if evaluate(app,checkpoint)['decision']!='PASS':raise Error('SNAPSHOT_CHECKPOINT','Snapshot is older than or differs from the independently supplied checkpoint')
         markers=app.marker_registry()
-        for row in app.records('index'):app.index(row['id'])
+        for row in app.records('index'):app.index(row['id'],_historical=True)
         return dict(valid=True,records=result['records'],audit_events=result['events'],audit_head=result['head'],markers=len(markers),model_loaded=False,coverage='Internal content, originals, marker/index bindings and independent audit continuity. This does not authenticate a snapshot publisher or prove model claims. Restored in-flight jobs are interrupted when a worker starts; no inference is replayed.')
     finally:app.close()
 

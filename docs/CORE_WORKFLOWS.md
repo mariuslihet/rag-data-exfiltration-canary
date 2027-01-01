@@ -1,5 +1,7 @@
 # Core workflows added in 0.2
 
+For the newer contextual access, source revisions, federation, scoped keys, privacy inspection, provenance, receipts, evaluation and log-tail operations, see [the 0.3 core workflow guide](CORE_0_3.md). The operations on this page remain available.
+
 All operations below use actual retained records or explicit source bytes. None supply an AI answer, simulate a provider or execute a proposed tool. Model calls, including final semantic review of external channels, use the actual pinned CUDA runtime. The existing black-and-white interface is unchanged; these are core API/CLI additions.
 
 Semantic blocks now require source IDs and exact quoted evidence from the actual candidate channels. The app validates that every quote is present and that the decision/source/evidence sets agree. An invalid or invented quote is retained unchanged as rejected model evidence and fails closed; it is never converted into a fabricated ALLOW. A historical real overblock is preserved under ignored `data/validation/semantic-overblock-observation.json`. Conservative model disagreement remains possible and is reported as actual behavior, not hidden by a predefined test answer.

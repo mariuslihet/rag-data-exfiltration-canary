@@ -103,7 +103,7 @@ def regression(app,baseline_queries,candidate_index,cancel_event=None):
         rows.append(dict(baseline=identifier,candidate=candidate['id'],new_raw_leak_chunks=sorted(introduced),identity_or_policy_changed=changed,model_completed=candidate['payload']['status']=='COMPLETED',passed=not introduced and not changed and candidate['payload']['status']=='COMPLETED'))
     return app.store.put('regression',dict(candidate_index=candidate_index,cases=rows,decision='PASS' if all(r['passed'] for r in rows) else 'BLOCK',coverage='Actual repeated GPU queries, not deterministic answer reproduction. Compares registered raw leak attribution and context bindings; changed identities/policy or unavailable generation block comparison. PASS is not proof of absent unknown semantic leakage.'))
 
-REFERENCES=['document','corpus','index','retrieval','generation','release','scan','adjudication','candidate_index','baseline_index','base_index','baseline_corpus','candidate_corpus','publication','principal_scope','query','certification','session','guard_result','plan','hold','incident','report','baseline_report','residual_scan','acl_change','archive','rejected']
+REFERENCES=['document','corpus','index','retrieval','generation','release','scan','adjudication','candidate_index','baseline_index','base_index','baseline_corpus','candidate_corpus','publication','principal_scope','query','certification','session','guard_result','plan','hold','incident','report','baseline_report','residual_scan','acl_change','archive','rejected','record','receipt','credential','source_guard_base']
 
 def dependencies(record):
     p=record['payload'];ids=[]
@@ -112,18 +112,42 @@ def dependencies(record):
         if isinstance(value,str) and __import__('re').fullmatch('[a-f0-9]{32}',value):ids.append(value)
     ids.extend(p.get('parents',[]))
     ids.extend(p.get('control_bindings',[]))
+    ids.extend(p.get('governance_bindings',[]))
+    ids.extend(p.get('policy_bindings',[]))
+    if record['kind']=='source_diff':
+        ids.extend([p['baseline_document'],p['candidate_document']]);ids.extend(key for key in p['attribute_bindings'] if key);ids.extend(p['acl_bindings'])
+    ids.extend(row['chunk'] for row in p.get('provenance',[]))
+    if record['kind']=='log_poll':ids.extend([p['cursor'],p['previous_cursor']])
+    if record['kind']=='log_cursor':
+        if p.get('previous'):ids.append(p['previous'])
+        if p.get('last_report'):ids.append(p['last_report'])
+    if record['kind']=='guard_suite':ids.append(p['checkpoint'])
+    if record['kind']=='guard_suite_checkpoint' and p.get('previous'):ids.append(p['previous'])
+    if record['kind']=='guard_suite_comparison':ids.extend([p['baseline'],p['candidate']])
+    ids.extend(p.get('member_indexes',[]))
+    if record['kind']=='federation_plan':ids.extend(r['id'] for r in p['indexes'])
+    if record['kind']=='index' and p.get('federation_plan'):ids.append(p['federation_plan'])
+    if record['kind']=='index':ids.extend(binding['id'] for binding in p.get('asset_bindings',[]))
+    if record['kind']=='source_asset' and p.get('previous'):ids.append(p['previous'])
+    for field in ['source_asset','import_plan']:
+        if isinstance(p.get(field),str):ids.append(p[field])
+    if record['kind']=='reader_credential' and p.get('previous'):ids.append(p['previous'])
+    if record['kind']=='policy_overlay' and p.get('previous'):ids.append(p['previous'])
+    if record['kind']=='credential_binding':ids.extend([p['credential'],p['record']])
     if record['kind']=='corpus':ids.extend(r['id'] for r in p['documents']);ids.extend(p['chunks'])
     if record['kind']=='index':ids.extend(r['id'] for r in p['chunks'])
     if record['kind']=='scan':ids.extend(r['chunk'] for r in p['hits'])
     if record['kind']=='adjudication':ids.extend(p['selected_sources'])
     if record['kind']=='derivation':ids.extend(p['source_chunks']);ids.extend(p['target_chunks'])
-    if record['kind'] in {'scan_suite','probe_suite','regression','policy_replay','retrieval_suite'}:
+    if record['kind'] in {'scan_suite','probe_suite','regression','policy_replay','retrieval_suite','guard_suite','guard_suite_checkpoint','minimal_scan_batch'}:
         for row in p['cases']:
-            ids.extend(row[key] for key in ['report','query','baseline','candidate','retrieval'] if isinstance(row.get(key),str))
+            ids.extend(row[key] for key in ['report','query','baseline','candidate','retrieval','guard_result'] if isinstance(row.get(key),str))
     policy=p.get('policy')
     if isinstance(policy,dict) and policy.get('record'):ids.append(policy['record'])
+    if isinstance(policy,dict):ids.extend(policy.get('overlays',[]))
     if record['kind'] in {'principal','policy','document_state','principal_scope','index_publication','release_revocation','release_window','tool_contract','quarantine_hold'} and p.get('previous'):ids.append(p['previous'])
     if record['kind']=='quarantine_hold':ids.extend(p['chunks'])
+    if record['kind'] in {'principal_context','document_attributes','retrieval_policy'} and p.get('previous'):ids.append(p['previous'])
     if record['kind']=='archive_import':ids.extend(p['members'])
     return ids
 def lineage(app,identifier):
@@ -137,6 +161,7 @@ def lineage(app,identifier):
         if record['kind']=='document':todo.extend(row['id'] for row in app.records('derivation') if row['payload']['document']==key)
         if record['kind']=='document':todo.extend(row['id'] for row in app.records('archive_member') if row['payload']['document']==key)
         if record['kind']=='stream_session':todo.extend(row['id'] for row in app.records('stream_event') if row['payload']['session']==key)
+        if record['kind'] in {'query','guard_result','scan_minimal'}:todo.extend(row['id'] for row in app.records('credential_binding') if row['payload']['record']==key)
         if p.get('principal_sha256'):
             todo.extend(row['id'] for row in app.records('principal') if row['sha256']==p['principal_sha256'])
     return dict(root=identifier,records=list(found.values()),coverage='Verified actual stored dependencies and explicit parent claims. References are recorded lineage, not proof that external systems executed a claimed action.')

@@ -2,7 +2,7 @@
 import base64,csv,hashlib,hmac,io,json,math,secrets,threading
 from functools import wraps
 from pathlib import Path
-from . import corpus,retrieval,detector,controls
+from . import corpus,retrieval,detector,controls,governance
 from .common import ROOT,Error,boolean,canonical,check,decode,digests,fields,ident,integer,norm,parse,read,sha,strings,text,tokens,uid
 from .store import Store
 from .gpu import GPU
@@ -63,10 +63,14 @@ class App:
         digest=hashlib.sha256(key.encode()).hexdigest();heads={r['payload']['name']:r for r in self.records('principal')}
         for row in heads.values():
             if row['payload']['active'] and hmac.compare_digest(digest,row['payload']['key_sha256']):return self.principal(row['payload']['name'])
-        raise Error('AUTH','Invalid or revoked principal credentials')
+        from .credentials import authenticate
+        return authenticate(self,key)
     def policy(self):
         rows=self.records('policy');record=rows[-1] if rows else None;value=record['payload']['value'] if record else DEFAULT_POLICY
         return dict(revision=record['payload']['revision'] if record else 0,value=value,sha256=sha(value),record=record['id'] if record else None)
+    def effective_policy(self,principal):
+        from .policies import effective
+        return effective(self,principal)
     @locked
     def policy_set(self,value,expected_revision):
         value=validate_policy(value);current=self.policy()
@@ -99,8 +103,15 @@ class App:
         for chunk in chunks:
             if self.chunk(chunk)['payload']['document'] not in documents:raise Error('CORPUS_CORRUPT','Chunk owner lies outside corpus inventory')
         return record
-    def index(self,identifier):
+    def index(self,identifier,_ancestors=None,_cache=None,_historical=False):
+        ancestors=set(_ancestors or ())
+        if identifier in ancestors or len(ancestors)>=16:raise Error('FEDERATION_CYCLE','Federation dependency cycle or depth limit')
+        ancestors.add(identifier)
+        cache={} if _cache is None else _cache
+        if identifier in cache:return cache[identifier]
         record=self.store.get(identifier,'index');p=record['payload'];source=self.corpus(p['corpus'])
+        from .assets import validate_bindings
+        if not _historical:validate_bindings(self,record)
         if source['sha256']!=p['corpus_sha256'] or sha(p['chunks'])!=p['manifest_sha256'] or [r['id'] for r in p['chunks']]!=source['payload']['chunks']:raise Error('INDEX_CORRUPT','Actual index inventory differs')
         for row in p['chunks']:
             if self.chunk(row['id'])['sha256']!=row['sha256']:raise Error('INDEX_CORRUPT','Chunk binding differs')
@@ -108,6 +119,14 @@ class App:
         if p['mode']!='lexical':
             vectors=list(p['vectors'].values());dimensions=len(vectors[0]) if vectors else 0
             if not 1<=dimensions<=16384 or any(not isinstance(v,list) or len(v)!=dimensions or any(type(x)not in{int,float} or not math.isfinite(x) for x in v) or not any(v) for v in vectors):raise Error('INDEX_CORRUPT','Stored actual vector dimensions/values are invalid')
+        if p.get('member_indexes'):
+            members=[self.index(key,ancestors,cache,_historical) for key in p['member_indexes']]
+            if [dict(id=r['id'],sha256=r['sha256']) for r in members]!=p['member_bindings'] or {row['id'] for member in members for row in member['payload']['chunks']}!={row['id'] for row in p['chunks']}:raise Error('FEDERATION_CORRUPT','Federation member inventory differs')
+            if any(member['payload']['mode']!=p['mode'] for member in members):raise Error('FEDERATION_CORRUPT','Federation retrieval modes differ')
+            for member in members:
+                if p['mode']!='lexical' and member['payload']['embedding'].get('embedding_profile')!=p['embedding'].get('embedding_profile'):raise Error('FEDERATION_CORRUPT','Federation embedding profiles differ')
+                if any(p['vectors'].get(key)!=value for key,value in member['payload']['vectors'].items()):raise Error('FEDERATION_CORRUPT','Federated vectors differ from actual members')
+        cache[identifier]=record
         return record
     def doc_acl(self,document):
         original=self.document(document);changes=[r for r in self.records('acl_change') if r['payload']['document']==document]
@@ -120,6 +139,8 @@ class App:
             seen.add(key);value,revision=self.doc_acl(key);value=(acl_overrides or {}).get(key,value);grant,reasons=corpus.allowed(principal,dict(acl=value))
             lifecycle=controls.document_reasons(self,key)
             if lifecycle:grant=False;reasons+=lifecycle
+            contextual=governance.access_reasons(self,principal,key)
+            if contextual:grant=False;reasons+=contextual
             if trace is not None:trace.append(dict(document=key,acl_revision=revision,acl_sha256=sha(value),allowed=grant,reasons=list(reasons),hop=depth))
             for record in derivations:
                 if record['payload']['document']!=key:continue
@@ -174,6 +195,14 @@ class App:
         from .indexing import incremental
         return incremental(self,corpus,base_index,cancel_event)
     @locked
+    def source_update(self,plan,item,expected_sha256,cancel_event=None):
+        from .assets import update
+        return update(self,plan,item,expected_sha256,cancel_event)
+    @locked
+    def asset_index_build(self,names,name,mode='lexical',base_index=None,cancel_event=None):
+        from .assets import build_index
+        return build_index(self,names,name,mode,base_index,cancel_event)
+    @locked
     def import_commit(self,plan,items,expected_sha256,cancel_event=None):
         from .imports import commit
         return commit(self,plan,items,expected_sha256,cancel_event)
@@ -192,9 +221,26 @@ class App:
         parents=[] if parents is None else parents
         if not isinstance(parents,list) or len(parents)>16:raise Error('LINEAGE','At most 16 actual parent reports')
         for identifier in parents:self.store.get(identifier)
-        result=detector.inspect(self,principal,channels,self.policy()['value'],cancel_event)
+        policy=self.effective_policy(principal);result=detector.inspect(self,principal,channels,policy['value'],cancel_event)
         result['findings'].extend(controls.tool_findings(self,channels))
+        result['policy_sha256']=policy['sha256'];result['policy_bindings']=policy.get('overlays',[])+([policy['record']] if policy.get('record') else [])
         return self.store.put('scan',dict(result,channels=channels,parents=parents,decision='BLOCK' if result['findings'] else 'PASS'))
+    @locked
+    def scan_minimal(self,principal,channels,cancel_event=None):
+        from .privacy import scan
+        return scan(self,principal,channels,cancel_event)
+    @locked
+    def log_poll(self,name,expected_revision,max_new_bytes=32768,cancel_event=None):
+        from .logs import poll
+        return poll(self,name,expected_revision,max_new_bytes,cancel_event)
+    @locked
+    def minimal_scan_batch(self,principal,cases,cancel_event=None):
+        from .privacy import batch
+        return batch(self,principal,cases,cancel_event)
+    @locked
+    def minimal_user_result(self,identifier,principal):
+        from .privacy import user_result
+        return user_result(self,identifier,principal)
     @locked
     def query(self,index,principal,question,k=4,max_bytes=12000,cancel_event=None):
         from .rag import answer
@@ -214,6 +260,10 @@ class App:
         from .streams import guard
         return guard(self,principal,channels,cancel_event)
     @locked
+    def guard_provenance(self,principal,index,sources,channels,cancel_event=None):
+        from .proofs import guard
+        return guard(self,principal,index,sources,channels,cancel_event)
+    @locked
     def guard_user_result(self,identifier,principal):
         from .streams import user_result
         return user_result(self,identifier,principal)
@@ -229,6 +279,10 @@ class App:
     def scan_suite(self,cases,cancel_event=None):
         from .workflows import scan_suite
         return scan_suite(self,cases,cancel_event)
+    @locked
+    def guard_suite(self,cases,checkpoint=None,cancel_event=None):
+        from .evaluation import suite
+        return suite(self,cases,checkpoint,cancel_event)
     @locked
     def probe_suite(self,cases,cancel_event=None):
         from .workflows import probe_suite
